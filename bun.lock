@@ -1,0 +1,15 @@
+{
+  "lockfileVersion": 1,
+  "configVersion": 1,
+  "workspaces": {
+    "": {
+      "name": "ha-voice-tasks",
+      "dependencies": {
+        "@rebble/clay": "^1.0.8",
+      },
+    },
+  },
+  "packages": {
+    "@rebble/clay": ["@rebble/clay@1.0.10", "", {}, "sha512-84EL9J6egrnWk/FzqCxRa9/vqO4fx7SBxdttthLEpBro+FVqUg+rMlqOzT8+zl4PkBQKAWdnqHwlHaS4heiXKg=="],
+  }
+}

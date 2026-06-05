@@ -1,0 +1,42 @@
+{
+  "name": "ha-voice-tasks",
+  "author": "julienrbrt",
+  "version": "0.1.0",
+  "keywords": ["pebble-app"],
+  "private": true,
+  "dependencies": {
+    "@rebble/clay": "^1.0.8"
+  },
+  "pebble": {
+    "displayName": "HA Voice Tasks",
+    "uuid": "5f21ee2c-2982-4a5f-ac1a-df454d41d7f2",
+    "sdkVersion": "3",
+    "enableMultiJS": true,
+    "targetPlatforms": ["emery"],
+    "watchapp": {
+      "watchface": false
+    },
+    "capabilities": ["configurable"],
+    "messageKeys": [
+      "VOICE_TEXT",
+      "SEND_TO_HA",
+      "REQUEST_TASKS",
+      "HA_STATUS",
+      "TASK_COUNT",
+      "TASK_1",
+      "TASK_2",
+      "TASK_3",
+      "TASK_4",
+      "TASK_5",
+      "ERROR_MSG",
+      "HA_CONFIGURED",
+      "COMPLETE_TASK",
+      "HAUrl",
+      "HAToken",
+      "HAEntity"
+    ],
+    "resources": {
+      "media": []
+    }
+  }
+}

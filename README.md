@@ -1,0 +1,77 @@
+# HA Voice Tasks
+
+Dictate voice notes on your Pebble and save them as tasks to Home Assistant todo lists.
+
+Inspired by the [RePebble Index 01](https://repebble.com/index) — capture fleeting thoughts before they slip away, sent straight to your smart home.
+
+## Features
+
+- **Voice dictation** — press SELECT to speak, confirm, and your note becomes a task in Home Assistant
+- **View tasks** — press UP to scroll through your HA todo list
+- **Complete tasks** — press SELECT on a task to mark it done
+- **Multiple todo lists** — pick any HA todo entity in settings (shopping, work, personal, etc.)
+- **Colorful UI** — blue idle screen, orange sending, green confirmation, red errors
+
+## Screens
+
+| Screen  | Description                            |
+| ------- | -------------------------------------- |
+| Setup   | Shows on first launch until configured |
+| Record  | Red dot + SELECT to dictate            |
+| Sending | Animated indicator while HA processes  |
+| Added   | Green checkmark confirmation           |
+| Tasks   | Scrollable list with selection cursor  |
+
+## Setup
+
+1. Sideload `build/ha-voice-tasks.pbw` to your phone and install via the Pebble app
+2. Open the Pebble phone app → find **HA Voice Tasks** → tap the gear icon
+3. Enter your Home Assistant settings:
+   - **HA URL** — e.g. `http://192.168.1.100:8123`
+   - **Access Token** — long-lived token from HA Profile → Security
+   - **Todo Entity** — e.g. `todo.personal_tasks`
+
+## Home Assistant Setup
+
+You need a todo list entity in HA. If you don't have one, add a local todo list:
+
+```yaml
+# configuration.yaml
+todo:
+  - platform: local_todo
+    name: Personal Tasks
+```
+
+Then restart HA. The entity will be `todo.personal_tasks`.
+
+### Creating an Access Token
+
+1. Open HA in your browser
+2. Go to your profile (bottom-left avatar)
+3. Scroll to **Long-Lived Access Tokens**
+4. Click **Create Token**, name it "Pebble"
+5. Copy the full token string
+
+## Controls
+
+| Button | Idle Screen     | Task Screen             |
+| ------ | --------------- | ----------------------- |
+| SELECT | Start dictation | Complete selected task  |
+| UP     | —               | Navigate up             |
+| DOWN   | —               | Navigate down           |
+| BACK   | Exit app        | Return to record screen |
+
+## Build
+
+Requires the [Pebble SDK](https://sdk.coredevices.com/) and `npm`/`bun`:
+
+```bash
+bun install
+pebble build
+```
+
+Output: `build/ha-voice-tasks.pbw`
+
+## License
+
+MIT
