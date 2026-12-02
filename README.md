@@ -7,7 +7,7 @@ Inspired by the [RePebble Index 01](https://repebble.com/index) — capture flee
 ## Features
 
 - **Voice dictation** — press SELECT to speak, confirm, and your note becomes a task in Home Assistant
-- **View tasks** — press UP to scroll through your HA todo list
+- **View tasks** — press UP to scroll through your HA todo list (newest 20, with a count in the header when the list is longer)
 - **Complete tasks** — press SELECT on a task to mark it done
 - **Multiple todo lists** — pick any HA todo entity in settings (shopping, work, personal, etc.)
 - **Colorful UI** — blue idle screen, orange sending, green confirmation, red errors
@@ -30,6 +30,8 @@ Inspired by the [RePebble Index 01](https://repebble.com/index) — capture flee
    - **HA URL** — e.g. `http://192.168.1.100:8123`
    - **Access Token** — long-lived token from HA Profile → Security
    - **Todo Entity** — e.g. `todo.personal_tasks`
+
+Dictation runs on the phone, so the watch must be connected to it for SELECT to work.
 
 ## Home Assistant Setup
 
@@ -71,6 +73,20 @@ pebble build
 ```
 
 Output: `build/ha-voice-tasks.pbw`
+
+## Testing
+
+The phone-side JavaScript has unit tests that stub the Pebble runtime and Home Assistant:
+
+```bash
+node --test
+```
+
+`test/emulator.sh` installs the app on the emery emulator and drives it through every state: dictation (with `pebble transcribe` standing in for the microphone), the task list, completing a task, the confirmation screen, and error recovery. It checks the app's log output for each transition and fails if the app leaks memory on exit.
+
+```bash
+test/emulator.sh
+```
 
 ## License
 

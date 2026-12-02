@@ -2,6 +2,23 @@ var Clay = require('@rebble/clay');
 var clayConfig = require('./config');
 var clay = new Clay(clayConfig, null, { autoHandleEvents: false });
 
+// Must match MAX_TASKS in src/c/main.c and the TASK_n / TASK_n_UID keys in
+// package.json.
+var MAX_TASKS = 20;
+var MAX_SUMMARY_LEN = 60;
+var MAX_UID_LEN = 40;
+
+function keyRange(prefix, suffix) {
+  var keys = [];
+  for (var i = 1; i <= MAX_TASKS; i++) {
+    keys.push(prefix + i + suffix);
+  }
+  return keys;
+}
+
+var TASK_KEYS = keyRange('TASK_', '');
+var TASK_UID_KEYS = keyRange('TASK_', '_UID');
+
 function getConfig() {
   return {
     haUrl: localStorage.getItem('ha_url') || 'http://homeassistant.local:8123',
@@ -44,11 +61,17 @@ function haRequest(method, path, body, callback) {
   }
 }
 
-function completeTask(itemName) {
+// Home Assistant's todo.update_item accepts either the item uid or its
+// summary in the "item" field. The uid is stable and never truncated, so
+// prefer it; fall back to the summary for lists that do not provide uids.
+function completeTask(uid, summary) {
   var cfg = getConfig();
+  var item = uid || summary;
+  if (!item) return;
+
   haRequest('POST', '/api/services/todo/update_item', {
     entity_id: cfg.todoEntity,
-    item: itemName,
+    item: item,
     status: 'completed'
   }, function(err) {
     if (err) {
@@ -94,7 +117,7 @@ function fetchTasks() {
       return;
     }
 
-    var items = [];
+    var allItems = [];
     try {
       var json = JSON.parse(responseText);
       var data = json.service_response || json;
@@ -103,9 +126,7 @@ function fetchTasks() {
         list = json[cfg.todoEntity];
       }
       if (list && list.items) {
-        for (var i = 0; i < list.items.length && i < 5; i++) {
-          items.push(list.items[i].summary || 'Untitled');
-        }
+        allItems = list.items;
       }
     } catch (e) {
       console.log('Parse error: ' + e.message);
@@ -113,12 +134,24 @@ function fetchTasks() {
       return;
     }
 
-    var msg = { 'TASK_COUNT': items.length };
-    var taskKeys = ['TASK_1', 'TASK_2', 'TASK_3', 'TASK_4', 'TASK_5'];
+    // HA lists items oldest first. Keep the newest ones and show them first,
+    // so a task just dictated is at the top of the list.
+    var items = allItems.slice(-MAX_TASKS).reverse();
+
+    var msg = {
+      'TASK_COUNT': items.length,
+      'TASK_TOTAL': allItems.length
+    };
     for (var j = 0; j < items.length; j++) {
-      msg[taskKeys[j]] = items[j].substring(0, 60);
+      msg[TASK_KEYS[j]] = (items[j].summary || '').substring(0, MAX_SUMMARY_LEN);
+      msg[TASK_UID_KEYS[j]] = (items[j].uid || '').substring(0, MAX_UID_LEN);
     }
-    Pebble.sendAppMessage(msg);
+    Pebble.sendAppMessage(msg, function() {
+      console.log('Sent ' + items.length + ' of ' + allItems.length + ' tasks');
+    }, function(e) {
+      console.log('Sending task list failed: ' + JSON.stringify(e));
+      Pebble.sendAppMessage({ 'ERROR_MSG': 'Task list too long' });
+    });
   });
 }
 
@@ -159,7 +192,7 @@ Pebble.addEventListener('appmessage', function(e) {
   if (e.payload['REQUEST_TASKS']) {
     fetchTasks();
   }
-  if (e.payload['COMPLETE_TASK'] && e.payload['VOICE_TEXT']) {
-    completeTask(e.payload['VOICE_TEXT']);
+  if (e.payload['COMPLETE_TASK']) {
+    completeTask(e.payload['TASK_UID'], e.payload['VOICE_TEXT']);
   }
 });

@@ -5,11 +5,11 @@
     "": {
       "name": "ha-voice-tasks",
       "dependencies": {
-        "@rebble/clay": "^1.0.8",
+        "@rebble/clay": "^1.1.0",
       },
     },
   },
   "packages": {
-    "@rebble/clay": ["@rebble/clay@1.0.10", "", {}, "sha512-84EL9J6egrnWk/FzqCxRa9/vqO4fx7SBxdttthLEpBro+FVqUg+rMlqOzT8+zl4PkBQKAWdnqHwlHaS4heiXKg=="],
+    "@rebble/clay": ["@rebble/clay@1.1.0", "", {}, "sha512-JiJdu0V9nR1lskp73g1wb7gCTA4I0GMTpDwmls6UpATiX96sBMT14EeZCwSFpsL8OkXfLI78O70lsgnM1V9Hzg=="],
   }
 }

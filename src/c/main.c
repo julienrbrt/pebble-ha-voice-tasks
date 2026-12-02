@@ -1,10 +1,15 @@
 #include <pebble.h>
 
+// Must match MAX_TASKS in src/pkjs/index.js and the TASK_n / TASK_n_UID
+// message keys in package.json.
 #define MAX_TASKS 20
 #define MAX_TASK_LEN 128
+#define MAX_UID_LEN 40
 #define MAX_VOICE_LEN 256
 #define TASK_ROW_H 44
 #define TASK_VISIBLE_ROWS 4
+#define CONFIRM_DISPLAY_MS 2000
+#define PERSIST_KEY_CONFIGURED 1
 
 typedef enum {
   STATE_UNCONFIGURED,
@@ -17,6 +22,20 @@ typedef enum {
   STATE_SHOWING_TASKS
 } AppState;
 
+static const char *state_name(AppState s) {
+  switch (s) {
+    case STATE_UNCONFIGURED: return "UNCONFIGURED";
+    case STATE_IDLE: return "IDLE";
+    case STATE_DICTATING: return "DICTATING";
+    case STATE_SENDING: return "SENDING";
+    case STATE_SENT_OK: return "SENT_OK";
+    case STATE_ERROR: return "ERROR";
+    case STATE_LOADING_TASKS: return "LOADING_TASKS";
+    case STATE_SHOWING_TASKS: return "SHOWING_TASKS";
+  }
+  return "?";
+}
+
 static Window *s_main_window;
 static Layer *s_canvas_layer;
 
@@ -24,13 +43,66 @@ static Layer *s_canvas_layer;
 static DictationSession *s_dictation_session;
 static char s_transcription[MAX_VOICE_LEN];
 static char s_tasks[MAX_TASKS][MAX_TASK_LEN];
+static char s_task_uids[MAX_TASKS][MAX_UID_LEN];
 static int s_task_count = 0;
+static int s_task_total = 0;
 static AppState s_state = STATE_UNCONFIGURED;
 static char s_error_msg[64];
 static int s_selected_task = 0;
 static int s_scroll_offset = 0;
+static AppTimer *s_confirm_timer;
 
 static void refresh_display(void);
+static void confirm_timer_callback(void *data);
+
+static void confirm_timer_cancel(void) {
+  if (s_confirm_timer) {
+    app_timer_cancel(s_confirm_timer);
+    s_confirm_timer = NULL;
+  }
+}
+
+static void set_state(AppState new_state) {
+  if (new_state != STATE_SENT_OK) confirm_timer_cancel();
+  APP_LOG(APP_LOG_LEVEL_INFO, "%s -> %s", state_name(s_state), state_name(new_state));
+  s_state = new_state;
+  if (new_state == STATE_SENT_OK) {
+    s_confirm_timer = app_timer_register(CONFIRM_DISPLAY_MS, confirm_timer_callback, NULL);
+  }
+  refresh_display();
+}
+
+static void set_error(const char *message) {
+  APP_LOG(APP_LOG_LEVEL_ERROR, "%s", message);
+  snprintf(s_error_msg, sizeof(s_error_msg), "%s", message);
+  set_state(STATE_ERROR);
+}
+
+static void set_error_code(const char *what, int code) {
+  APP_LOG(APP_LOG_LEVEL_ERROR, "%s %d", what, code);
+  snprintf(s_error_msg, sizeof(s_error_msg), "%s %d", what, code);
+  set_state(STATE_ERROR);
+}
+
+// Sends a message to the phone. On failure the watch shows an error instead
+// of waiting forever for a reply that will never come.
+static bool send_to_phone(void) {
+  AppMessageResult result = app_message_outbox_send();
+  if (result != APP_MSG_OK) {
+    set_error_code("Send fail", (int)result);
+    return false;
+  }
+  return true;
+}
+
+static bool outbox_begin(DictionaryIterator **iter) {
+  AppMessageResult result = app_message_outbox_begin(iter);
+  if (result != APP_MSG_OK) {
+    set_error_code("Outbox fail", (int)result);
+    return false;
+  }
+  return true;
+}
 
 // ---------------------------------------------------------------------------
 // Home Assistant communication via AppMessage
@@ -38,39 +110,46 @@ static void refresh_display(void);
 
 static void send_task_to_ha(const char *text) {
   DictionaryIterator *iter;
-  AppMessageResult result = app_message_outbox_begin(&iter);
-  if (result != APP_MSG_OK) {
-    s_state = STATE_ERROR;
-    snprintf(s_error_msg, sizeof(s_error_msg), "Outbox fail %d", (int)result);
-    refresh_display();
-    return;
-  }
+  if (!outbox_begin(&iter)) return;
   dict_write_cstring(iter, MESSAGE_KEY_VOICE_TEXT, text);
   dict_write_uint8(iter, MESSAGE_KEY_SEND_TO_HA, 1);
-  app_message_outbox_send();
-  s_state = STATE_SENDING;
-  refresh_display();
+  set_state(STATE_SENDING);
+  send_to_phone();
 }
 
 static void request_tasks(void) {
   DictionaryIterator *iter;
-  AppMessageResult result = app_message_outbox_begin(&iter);
-  if (result != APP_MSG_OK) {
-    s_state = STATE_ERROR;
-    snprintf(s_error_msg, sizeof(s_error_msg), "Outbox fail %d", (int)result);
-    refresh_display();
-    return;
-  }
+  if (!outbox_begin(&iter)) return;
   dict_write_uint8(iter, MESSAGE_KEY_REQUEST_TASKS, 1);
-  app_message_outbox_send();
-  s_state = STATE_LOADING_TASKS;
   s_task_count = 0;
-  refresh_display();
+  set_state(STATE_LOADING_TASKS);
+  send_to_phone();
 }
 
 // ---------------------------------------------------------------------------
 // AppMessage callbacks
 // ---------------------------------------------------------------------------
+
+// The TASK_n message keys, in order. Each also has a TASK_n_UID twin.
+// MESSAGE_KEY_* are runtime variables, so the arrays are filled in init().
+#define TASK_KEY_LIST(X) \
+  X(TASK_1) X(TASK_2) X(TASK_3) X(TASK_4) X(TASK_5) \
+  X(TASK_6) X(TASK_7) X(TASK_8) X(TASK_9) X(TASK_10) \
+  X(TASK_11) X(TASK_12) X(TASK_13) X(TASK_14) X(TASK_15) \
+  X(TASK_16) X(TASK_17) X(TASK_18) X(TASK_19) X(TASK_20)
+
+static uint32_t TASK_KEYS[MAX_TASKS];
+static uint32_t TASK_UID_KEYS[MAX_TASKS];
+
+#define TASK_KEY_ASSIGN(name) *out++ = MESSAGE_KEY_##name;
+#define TASK_UID_KEY_ASSIGN(name) *out++ = MESSAGE_KEY_##name##_UID;
+
+static void init_task_keys(void) {
+  uint32_t *out = TASK_KEYS;
+  TASK_KEY_LIST(TASK_KEY_ASSIGN)
+  out = TASK_UID_KEYS;
+  TASK_KEY_LIST(TASK_UID_KEY_ASSIGN)
+}
 
 static void inbox_received_callback(DictionaryIterator *iterator, void *context) {
   Tuple *status_tuple = dict_find(iterator, MESSAGE_KEY_HA_STATUS);
@@ -79,92 +158,99 @@ static void inbox_received_callback(DictionaryIterator *iterator, void *context)
   Tuple *configured_tuple = dict_find(iterator, MESSAGE_KEY_HA_CONFIGURED);
 
   if (configured_tuple) {
-    s_state = STATE_IDLE;
-    refresh_display();
+    // Remember this so the app opens straight to the idle screen next time
+    // instead of showing the setup screen until the phone checks in.
+    persist_write_bool(PERSIST_KEY_CONFIGURED, true);
+    if (s_state == STATE_UNCONFIGURED) set_state(STATE_IDLE);
     return;
   }
 
   if (error_tuple) {
-    s_state = STATE_ERROR;
-    snprintf(s_error_msg, sizeof(s_error_msg), "%s", error_tuple->value->cstring);
-    refresh_display();
+    set_error(error_tuple->value->cstring);
     return;
   }
 
   if (status_tuple) {
-    int status = status_tuple->value->int32;
-    if (status == 1) {
-      s_state = STATE_SENT_OK;
+    if (status_tuple->value->int32 == 1) {
       vibes_short_pulse();
+      set_state(STATE_SENT_OK);
     } else {
-      s_state = STATE_ERROR;
-      snprintf(s_error_msg, sizeof(s_error_msg), "HA error");
+      set_error("HA error");
     }
-    refresh_display();
     return;
   }
 
   if (count_tuple) {
     s_task_count = count_tuple->value->int32;
+    if (s_task_count < 0) s_task_count = 0;
     if (s_task_count > MAX_TASKS) s_task_count = MAX_TASKS;
 
-    Tuple *task_tuples[] = {
-      dict_find(iterator, MESSAGE_KEY_TASK_1),
-      dict_find(iterator, MESSAGE_KEY_TASK_2),
-      dict_find(iterator, MESSAGE_KEY_TASK_3),
-      dict_find(iterator, MESSAGE_KEY_TASK_4),
-      dict_find(iterator, MESSAGE_KEY_TASK_5)
-    };
+    Tuple *total_tuple = dict_find(iterator, MESSAGE_KEY_TASK_TOTAL);
+    s_task_total = total_tuple ? total_tuple->value->int32 : s_task_count;
 
     for (int i = 0; i < s_task_count; i++) {
-      if (task_tuples[i]) {
-        snprintf(s_tasks[i], MAX_TASK_LEN, "%s", task_tuples[i]->value->cstring);
-      } else {
-        s_tasks[i][0] = '\0';
-      }
+      Tuple *task = dict_find(iterator, TASK_KEYS[i]);
+      Tuple *uid = dict_find(iterator, TASK_UID_KEYS[i]);
+      snprintf(s_tasks[i], MAX_TASK_LEN, "%s", task ? task->value->cstring : "");
+      snprintf(s_task_uids[i], MAX_UID_LEN, "%s", uid ? uid->value->cstring : "");
     }
-    s_state = STATE_SHOWING_TASKS;
+    APP_LOG(APP_LOG_LEVEL_INFO, "Got %d of %d tasks", s_task_count, s_task_total);
     s_selected_task = 0;
     s_scroll_offset = 0;
-    refresh_display();
+    set_state(STATE_SHOWING_TASKS);
   }
 }
 
 static void inbox_dropped_callback(AppMessageResult reason, void *context) {
-  s_state = STATE_ERROR;
-  snprintf(s_error_msg, sizeof(s_error_msg), "Msg dropped %d", (int)reason);
-  refresh_display();
+  set_error_code("Msg dropped", (int)reason);
 }
 
 static void outbox_failed_callback(DictionaryIterator *iterator,
                                     AppMessageResult reason, void *context) {
-  s_state = STATE_ERROR;
-  snprintf(s_error_msg, sizeof(s_error_msg), "Send fail %d", (int)reason);
-  refresh_display();
+  set_error_code("Send fail", (int)reason);
 }
 
 static void outbox_sent_callback(DictionaryIterator *iterator, void *context) {
-  if (s_state == STATE_SENDING) {
-    // Waiting for HA response in inbox
-  } else if (s_state == STATE_LOADING_TASKS) {
-    // Waiting for task list in inbox
-  }
+  APP_LOG(APP_LOG_LEVEL_INFO, "Phone received message");
 }
 
 // ---------------------------------------------------------------------------
 // Dictation
 // ---------------------------------------------------------------------------
 
+static const char *dictation_error(DictationSessionStatus status) {
+  switch (status) {
+    case DictationSessionStatusFailureTranscriptionRejected:
+      return "Rejected: confirm the text next time";
+    case DictationSessionStatusFailureTranscriptionRejectedWithError:
+      return "Dictation error";
+    case DictationSessionStatusFailureSystemAborted:
+      return "Dictation aborted";
+    case DictationSessionStatusFailureNoSpeechDetected:
+      return "No speech detected";
+    case DictationSessionStatusFailureConnectivityError:
+      return "No phone connection";
+    case DictationSessionStatusFailureDisabled:
+      return "Dictation is off";
+    case DictationSessionStatusFailureInternalError:
+      return "Dictation failed";
+    case DictationSessionStatusFailureRecognizerError:
+      return "Recognizer error";
+    default:
+      return "Dictation cancelled";
+  }
+}
+
 static void dictation_callback(DictationSession *session,
                                DictationSessionStatus status,
                                char *transcription, void *context) {
   if (status == DictationSessionStatusSuccess) {
     snprintf(s_transcription, MAX_VOICE_LEN, "%s", transcription);
+    APP_LOG(APP_LOG_LEVEL_INFO, "Heard: %s", s_transcription);
     send_task_to_ha(s_transcription);
   } else {
-    s_state = STATE_ERROR;
-    snprintf(s_error_msg, sizeof(s_error_msg), "Dictation cancelled");
-    refresh_display();
+    APP_LOG(APP_LOG_LEVEL_WARNING, "Dictation failed: %d", (int)status);
+    set_error(dictation_error(status));
   }
 }
 
@@ -322,6 +408,22 @@ static void draw_tasks_screen(GContext *ctx, GRect bounds) {
                      title, GTextOverflowModeWordWrap,
                      GTextAlignmentLeft, NULL);
 
+  // Show how many of the list's items are on the watch when some were cut.
+  if (s_task_count > 0) {
+    char count[24];
+    if (s_task_total > s_task_count) {
+      snprintf(count, sizeof(count), "%d/%d", s_task_count, s_task_total);
+    } else {
+      snprintf(count, sizeof(count), "%d", s_task_total);
+    }
+    GRect counter = GRect(10, 6, bounds.size.w - 20, 20);
+    graphics_context_set_text_color(ctx, GColorWhite);
+    graphics_draw_text(ctx, count,
+                       fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD),
+                       counter, GTextOverflowModeTrailingEllipsis,
+                       GTextAlignmentRight, NULL);
+  }
+
   if (s_task_count == 0) {
     GRect empty = GRect(0, 85, bounds.size.w, 30);
     graphics_draw_text(ctx, "All clear!",
@@ -347,7 +449,6 @@ static void draw_tasks_screen(GContext *ctx, GRect bounds) {
   for (int row = 0; row < TASK_VISIBLE_ROWS; row++) {
     int i = s_scroll_offset + row;
     if (i >= s_task_count) break;
-    if (s_tasks[i][0] == '\0') continue;
 
     int y = list_top + row * TASK_ROW_H;
 
@@ -378,7 +479,7 @@ static void draw_tasks_screen(GContext *ctx, GRect bounds) {
     int bar_h = list_h - 4;
     int thumb_h = (bar_h * list_h) / total_h;
     if (thumb_h < 6) thumb_h = 6;
-    int thumb_y = list_top + 2 + (bar_h - thumb_h) * s_scroll_offset / (s_task_count - TASK_VISIBLE_ROWS + 1);
+    int thumb_y = list_top + 2 + (bar_h - thumb_h) * s_scroll_offset / (s_task_count - TASK_VISIBLE_ROWS);
 
     graphics_context_set_fill_color(ctx, GColorCadetBlue);
     graphics_fill_rect(ctx, GRect(bounds.size.w - 4, list_top + 2, 3, bar_h), 1, GCornersAll);
@@ -429,12 +530,29 @@ static void refresh_display(void) {
 
 static void complete_selected_task(void) {
   if (s_selected_task < 0 || s_selected_task >= s_task_count) return;
+
   DictionaryIterator *iter;
-  AppMessageResult result = app_message_outbox_begin(&iter);
-  if (result != APP_MSG_OK) return;
-  dict_write_cstring(iter, MESSAGE_KEY_VOICE_TEXT, s_tasks[s_selected_task]);
+  if (!outbox_begin(&iter)) return;
+  // Prefer the stable uid; HA also accepts the summary when no uid was sent.
+  const char *uid = s_task_uids[s_selected_task];
+  if (uid[0]) {
+    dict_write_cstring(iter, MESSAGE_KEY_TASK_UID, uid);
+  } else {
+    dict_write_cstring(iter, MESSAGE_KEY_VOICE_TEXT, s_tasks[s_selected_task]);
+  }
   dict_write_uint8(iter, MESSAGE_KEY_COMPLETE_TASK, 1);
-  app_message_outbox_send();
+  APP_LOG(APP_LOG_LEVEL_INFO, "Completing task %d", s_selected_task);
+  set_state(STATE_LOADING_TASKS);
+  send_to_phone();
+}
+
+static void start_dictation(void) {
+  set_state(STATE_DICTATING);
+  DictationSessionStatus status = dictation_session_start(s_dictation_session);
+  if (status != DictationSessionStatusSuccess) {
+    APP_LOG(APP_LOG_LEVEL_WARNING, "dictation_session_start: %d", (int)status);
+    set_error(dictation_error(status));
+  }
 }
 
 static void select_click_handler(ClickRecognizerRef recognizer, void *context) {
@@ -443,9 +561,7 @@ static void select_click_handler(ClickRecognizerRef recognizer, void *context) {
     complete_selected_task();
     return;
   }
-  s_state = STATE_DICTATING;
-  refresh_display();
-  dictation_session_start(s_dictation_session);
+  start_dictation();
 }
 
 static void up_click_handler(ClickRecognizerRef recognizer, void *context) {
@@ -472,8 +588,7 @@ static void back_click_handler(ClickRecognizerRef recognizer, void *context) {
   if (s_state == STATE_IDLE || s_state == STATE_UNCONFIGURED) {
     window_stack_pop(true);
   } else {
-    s_state = STATE_IDLE;
-    refresh_display();
+    set_state(STATE_IDLE);
   }
 }
 
@@ -499,11 +614,19 @@ static void main_window_load(Window *window) {
 
 static void main_window_unload(Window *window) {
   layer_destroy(s_canvas_layer);
+  s_canvas_layer = NULL;
 }
 
 // ---------------------------------------------------------------------------
 // App lifecycle
 // ---------------------------------------------------------------------------
+
+// The "Added" confirmation returns to the idle screen on its own so the next
+// note can be recorded without an extra BACK press.
+static void confirm_timer_callback(void *data) {
+  s_confirm_timer = NULL;
+  if (s_state == STATE_SENT_OK) set_state(STATE_IDLE);
+}
 
 static void init(void) {
   s_main_window = window_create();
@@ -513,6 +636,12 @@ static void init(void) {
     .unload = main_window_unload
   });
   window_set_click_config_provider(s_main_window, click_config_provider);
+  init_task_keys();
+  // Skip the setup screen if the phone has already configured the app.
+  if (persist_exists(PERSIST_KEY_CONFIGURED) &&
+      persist_read_bool(PERSIST_KEY_CONFIGURED)) {
+    s_state = STATE_IDLE;
+  }
   window_stack_push(s_main_window, true);
 
   s_dictation_session = dictation_session_create(MAX_VOICE_LEN,
@@ -523,10 +652,15 @@ static void init(void) {
   app_message_register_inbox_dropped(inbox_dropped_callback);
   app_message_register_outbox_failed(outbox_failed_callback);
   app_message_register_outbox_sent(outbox_sent_callback);
-  app_message_open(512, 512);
+  // Inbox: 20 tasks x (60-char summary + 40-char uid + tuple headers) plus
+  // counts is ~2.4 KB; 2560 leaves headroom without the heap cost of the max.
+  app_message_open(2560, 640);
+  APP_LOG(APP_LOG_LEVEL_INFO, "Ready (%s)",
+         s_state == STATE_IDLE ? "configured" : "needs setup");
 }
 
 static void deinit(void) {
+  confirm_timer_cancel();
   dictation_session_destroy(s_dictation_session);
   window_destroy(s_main_window);
 }
