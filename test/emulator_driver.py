@@ -9,6 +9,7 @@ AppMessages with AppMessageService and presses buttons through
 `pebble emu-button`. Each step asserts on the app's own APP_LOG output.
 """
 
+import os
 import re
 import subprocess
 import time
@@ -18,6 +19,7 @@ from libpebble2.protocol.logs import AppLogMessage, AppLogShippingControl
 from libpebble2.services.appmessage import AppMessageService, CString, Uint32
 
 APP_UUID = uuid.UUID("5f21ee2c-2982-4a5f-ac1a-df454d41d7f2")
+PLATFORM = os.environ.get("PEBBLE_PLATFORM", "emery")
 
 
 def load_message_keys():
@@ -64,7 +66,7 @@ def send(**entries):
 def button(name, times=1):
     for _ in range(times):
         subprocess.run(
-            ["pebble", "emu-button", "click", name, "--emulator", "emery"],
+            ["pebble", "emu-button", "click", name, "--emulator", PLATFORM],
             capture_output=True, check=True,
         )
         time.sleep(0.4)
@@ -74,7 +76,7 @@ def install():
     # Installing also launches the app, so this is done after the log
     # listener is attached in order to capture the launch line.
     subprocess.run(
-        ["pebble", "install", "--emulator", "emery"],
+        ["pebble", "install", "--emulator", PLATFORM],
         capture_output=True, check=True,
     )
 
@@ -138,6 +140,7 @@ def check_clean_exit(description):
 
 
 print("== Installing and launching the app with the log listener attached")
+print("   platform: " + PLATFORM)
 install()
 
 print("== 1. First launch: no saved configuration, so the setup screen shows")

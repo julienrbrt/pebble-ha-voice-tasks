@@ -6,9 +6,9 @@
 #define MAX_TASK_LEN 128
 #define MAX_UID_LEN 40
 #define MAX_VOICE_LEN 256
-#define TASK_ROW_H 44
+#define TASK_ROW_H 48
 #define TASK_VISIBLE_ROWS 4
-#define TASK_LIST_TOP 34
+#define TASK_LIST_TOP PBL_IF_ROUND_ELSE(44, 34)
 #define CONFIRM_DISPLAY_MS 2000
 #define PERSIST_KEY_CONFIGURED 1
 
@@ -265,6 +265,26 @@ static void dictation_callback(DictationSession *session,
 // Display
 // ---------------------------------------------------------------------------
 
+// Horizontal inset that keeps content spanning y0..y1 inside the circle of a
+// round display. Zero on rectangular screens, so every screen can share one
+// layout and only inset where the corners would otherwise clip.
+static int circle_inset(GRect bounds, int y0, int y1) {
+#if defined(PBL_ROUND)
+  int r = bounds.size.w / 2;
+  int cy = bounds.size.h / 2;
+  int dy = y1 - cy;
+  if (cy - y0 > dy) dy = cy - y0;
+  if (dy > r) dy = r;
+  int inside = r * r - dy * dy;
+  int half = 0;
+  while ((half + 1) * (half + 1) <= inside) half++;
+  return r - half;
+#else
+  (void)bounds; (void)y0; (void)y1;
+  return 0;
+#endif
+}
+
 static void draw_setup_screen(GContext *ctx, GRect bounds) {
   graphics_context_set_fill_color(ctx, GColorPictonBlue);
   graphics_fill_rect(ctx, bounds, 0, GCornerNone);
@@ -294,7 +314,8 @@ static void draw_setup_screen(GContext *ctx, GRect bounds) {
                      label1, GTextOverflowModeWordWrap,
                      GTextAlignmentCenter, NULL);
 
-  GRect label2 = GRect(10, cy + 34, bounds.size.w - 20, 40);
+  int inset = circle_inset(bounds, cy + 34, cy + 74);
+  GRect label2 = GRect(10 + inset, cy + 34, bounds.size.w - 20 - 2 * inset, 40);
   graphics_draw_text(ctx, "Open Pebble app Settings to configure Home Assistant",
                      fonts_get_system_font(FONT_KEY_GOTHIC_18),
                      label2, GTextOverflowModeWordWrap,
@@ -314,7 +335,10 @@ static void draw_idle_screen(GContext *ctx, GRect bounds) {
   graphics_context_set_fill_color(ctx, GColorPictonBlue);
   graphics_fill_rect(ctx, bounds, 0, GCornerNone);
 
-  draw_up_arrow(ctx, bounds.size.w - 20, 14);
+  // Top right on a rectangle; centered on a round display, where the
+  // corner is outside the circle.
+  draw_up_arrow(ctx, PBL_IF_ROUND_ELSE(bounds.size.w / 2, bounds.size.w - 20),
+                PBL_IF_ROUND_ELSE(22, 14));
 
   int cx = bounds.size.w / 2;
   int cy = bounds.size.h / 2;
@@ -352,6 +376,15 @@ static void draw_sending_screen(GContext *ctx, GRect bounds) {
                      GTextAlignmentCenter, NULL);
 }
 
+static void draw_check_mark(GContext *ctx, GPoint center, int radius, GColor color) {
+  graphics_context_set_fill_color(ctx, GColorWhite);
+  graphics_fill_circle(ctx, center, radius);
+  graphics_context_set_stroke_color(ctx, color);
+  graphics_context_set_stroke_width(ctx, 5);
+  graphics_draw_line(ctx, GPoint(center.x - 14, center.y), GPoint(center.x - 4, center.y + 12));
+  graphics_draw_line(ctx, GPoint(center.x - 4, center.y + 12), GPoint(center.x + 16, center.y - 14));
+}
+
 static void draw_success_screen(GContext *ctx, GRect bounds) {
   graphics_context_set_fill_color(ctx, GColorIslamicGreen);
   graphics_fill_rect(ctx, bounds, 0, GCornerNone);
@@ -359,12 +392,7 @@ static void draw_success_screen(GContext *ctx, GRect bounds) {
   int cx = bounds.size.w / 2;
   int cy = bounds.size.h / 2;
 
-  graphics_context_set_fill_color(ctx, GColorWhite);
-  graphics_fill_circle(ctx, GPoint(cx, cy - 20), 30);
-  graphics_context_set_stroke_color(ctx, GColorIslamicGreen);
-  graphics_context_set_stroke_width(ctx, 5);
-  graphics_draw_line(ctx, GPoint(cx - 14, cy - 20), GPoint(cx - 4, cy - 8));
-  graphics_draw_line(ctx, GPoint(cx - 4, cy - 8), GPoint(cx + 16, cy - 34));
+  draw_check_mark(ctx, GPoint(cx, cy - 20), 30, GColorIslamicGreen);
 
   GRect label = GRect(0, cy + 24, bounds.size.w, 34);
   graphics_draw_text(ctx, "Added",
@@ -383,7 +411,8 @@ static void draw_error_screen(GContext *ctx, GRect bounds) {
                      title, GTextOverflowModeWordWrap,
                      GTextAlignmentCenter, NULL);
 
-  GRect msg = GRect(15, 115, bounds.size.w - 30, 80);
+  int inset = circle_inset(bounds, 115, 195);
+  GRect msg = GRect(15 + inset, 115, bounds.size.w - 30 - 2 * inset, 80);
   graphics_draw_text(ctx, s_error_msg,
                      fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD),
                      msg, GTextOverflowModeWordWrap,
@@ -401,15 +430,20 @@ static void draw_loading_screen(GContext *ctx, GRect bounds) {
                      GTextAlignmentCenter, NULL);
 }
 
-static void draw_tasks_screen(GContext *ctx, GRect bounds) {
-  graphics_context_set_fill_color(ctx, GColorBlueMoon);
-  graphics_fill_rect(ctx, bounds, 0, GCornerNone);
-
-  GRect header_bg = GRect(0, 0, bounds.size.w, 30);
-  graphics_context_set_fill_color(ctx, GColorDukeBlue);
-  graphics_fill_rect(ctx, header_bg, 0, GCornerNone);
-
-  GRect title = GRect(10, 2, bounds.size.w - 20, 26);
+// A dark list in the style of the system menus: one calm background, text
+// only, and a single accent for the selected row. The earlier design filled
+// every row in a different saturated blue, which striped the whole screen.
+static void draw_tasks_header(GContext *ctx, GRect bounds) {
+#if defined(PBL_ROUND)
+  // Both placed where the circle is wide enough at the top.
+  int cx = bounds.size.w / 2;
+  GRect title = GRect(cx - 74, 10, 80, 26);
+  GRect counter = GRect(cx - 4, 14, 72, 20);
+#else
+  GRect title = GRect(12, 4, bounds.size.w - 24, 26);
+  GRect counter = GRect(12, 8, bounds.size.w - 24, 20);
+#endif
+  graphics_context_set_text_color(ctx, GColorWhite);
   graphics_draw_text(ctx, "Tasks",
                      fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD),
                      title, GTextOverflowModeWordWrap,
@@ -423,19 +457,33 @@ static void draw_tasks_screen(GContext *ctx, GRect bounds) {
     } else {
       snprintf(count, sizeof(count), "%d", s_task_total);
     }
-    GRect counter = GRect(10, 6, bounds.size.w - 20, 20);
-    graphics_context_set_text_color(ctx, GColorWhite);
+    graphics_context_set_text_color(ctx, GColorPictonBlue);
     graphics_draw_text(ctx, count,
                        fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD),
                        counter, GTextOverflowModeTrailingEllipsis,
                        GTextAlignmentRight, NULL);
   }
 
+  int line_y = TASK_LIST_TOP - 5;
+  int inset = circle_inset(bounds, line_y, line_y) + 12;
+  graphics_context_set_fill_color(ctx, GColorDukeBlue);
+  graphics_fill_rect(ctx, GRect(inset, line_y, bounds.size.w - 2 * inset, 1), 0, GCornerNone);
+}
+
+static void draw_tasks_screen(GContext *ctx, GRect bounds) {
+  graphics_context_set_fill_color(ctx, GColorOxfordBlue);
+  graphics_fill_rect(ctx, bounds, 0, GCornerNone);
+
+  draw_tasks_header(ctx, bounds);
+
   if (s_task_count == 0) {
-    GRect empty = GRect(0, 85, bounds.size.w, 30);
+    int cx = bounds.size.w / 2;
+    int cy = bounds.size.h / 2;
+    draw_check_mark(ctx, GPoint(cx, cy - 24), 30, GColorIslamicGreen);
+    graphics_context_set_text_color(ctx, GColorWhite);
     graphics_draw_text(ctx, "All clear!",
                        fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD),
-                       empty, GTextOverflowModeWordWrap,
+                       GRect(0, cy + 22, bounds.size.w, 30), GTextOverflowModeWordWrap,
                        GTextAlignmentCenter, NULL);
     return;
   }
@@ -451,36 +499,35 @@ static void draw_tasks_screen(GContext *ctx, GRect bounds) {
   if (s_scroll_offset < 0) s_scroll_offset = 0;
 
   int list_top = TASK_LIST_TOP;
-  int list_h = bounds.size.h - list_top;
 
   for (int row = 0; row < TASK_VISIBLE_ROWS; row++) {
     int i = s_scroll_offset + row;
     if (i >= s_task_count) break;
 
     int y = list_top + row * TASK_ROW_H;
+    int h = TASK_ROW_H - 4;
+    // On a round display each row is narrowed to where the circle is wide
+    // enough for it, so text at the top and bottom rows is never clipped.
+    int inset = circle_inset(bounds, y, y + h) + 4;
 
     bool selected = (i == s_selected_task);
-
-    graphics_context_set_fill_color(ctx, selected ? GColorPictonBlue : GColorCobaltBlue);
-    graphics_fill_rect(ctx, GRect(0, y, bounds.size.w, TASK_ROW_H - 4), 4, GCornersAll);
-
     if (selected) {
-      graphics_context_set_fill_color(ctx, GColorWhite);
-      GPoint tri[] = {{0, 0}, {-6, -4}, {-6, 4}};
-      GPath *sel = gpath_create(&(GPathInfo){.num_points = 3, .points = tri});
-      gpath_move_to(sel, GPoint(8, y + TASK_ROW_H / 2));
-      gpath_draw_filled(ctx, sel);
-      gpath_destroy(sel);
+      graphics_context_set_fill_color(ctx, GColorPictonBlue);
+      graphics_fill_rect(ctx, GRect(inset, y, bounds.size.w - 2 * inset, h), 8, GCornersAll);
     }
 
-    GRect task_r = GRect(16, y + 4, bounds.size.w - 24, TASK_ROW_H - 8);
-    graphics_context_set_text_color(ctx, GColorWhite);
+    GRect text = GRect(inset + 12, y + 10, bounds.size.w - 2 * inset - 24, 28);
+    graphics_context_set_text_color(ctx, selected ? GColorBlack : GColorWhite);
     graphics_draw_text(ctx, s_tasks[i],
-                       fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD),
-                       task_r, GTextOverflowModeTrailingEllipsis,
+                       fonts_get_system_font(FONT_KEY_GOTHIC_24),
+                       text, GTextOverflowModeTrailingEllipsis,
                        GTextAlignmentLeft, NULL);
   }
 
+#if !defined(PBL_ROUND)
+  // The header count stands in for a scrollbar on a round display, where a
+  // bar along the edge would be clipped by the circle.
+  int list_h = bounds.size.h - list_top;
   int total_h = s_task_count * TASK_ROW_H;
   if (total_h > list_h) {
     int bar_h = list_h - 4;
@@ -488,11 +535,12 @@ static void draw_tasks_screen(GContext *ctx, GRect bounds) {
     if (thumb_h < 6) thumb_h = 6;
     int thumb_y = list_top + 2 + (bar_h - thumb_h) * s_scroll_offset / (s_task_count - TASK_VISIBLE_ROWS);
 
-    graphics_context_set_fill_color(ctx, GColorCadetBlue);
+    graphics_context_set_fill_color(ctx, GColorDukeBlue);
     graphics_fill_rect(ctx, GRect(bounds.size.w - 4, list_top + 2, 3, bar_h), 1, GCornersAll);
-    graphics_context_set_fill_color(ctx, GColorWhite);
+    graphics_context_set_fill_color(ctx, GColorPictonBlue);
     graphics_fill_rect(ctx, GRect(bounds.size.w - 4, thumb_y, 3, thumb_h), 1, GCornersAll);
   }
+#endif
 }
 
 static void canvas_update_proc(Layer *layer, GContext *ctx) {

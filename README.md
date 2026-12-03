@@ -10,18 +10,19 @@ Inspired by the [RePebble Index 01](https://repebble.com/index) — capture flee
 - **View tasks** — press UP to scroll through your HA todo list (newest 20, with a count in the header when the list is longer)
 - **Complete tasks** — press SELECT on a task to mark it done
 - **Multiple todo lists** — pick any HA todo entity in settings (shopping, work, personal, etc.)
-- **Colorful UI** — blue idle screen, orange sending, green confirmation, red errors
-- **Touchscreen** — on the Pebble Time 2, tap, swipe and drag as well as press buttons
+- **Colorful UI** — blue idle screen, orange sending, green confirmation, red errors, and a dark task list that is easy on the eyes
+- **Touchscreen** — on the Pebble Time 2 and Pebble Round 2, tap, swipe and drag as well as press buttons
+- **Two watches** — built for the Pebble Time 2 (rectangular) and the Pebble Round 2 (round), with a layout that fits each screen
 
 ## Screens
 
-| Screen  | Description                            |
-| ------- | -------------------------------------- |
-| Setup   | Shows on first launch until configured |
-| Record  | Red dot + SELECT (or tap) to dictate   |
-| Sending | Animated indicator while HA processes  |
-| Added   | Green checkmark confirmation           |
-| Tasks   | Scrollable list with selection cursor  |
+| Screen  | Description                                 |
+| ------- | ------------------------------------------- |
+| Setup   | Shows on first launch until configured      |
+| Record  | Red dot + SELECT (or tap) to dictate        |
+| Sending | Animated indicator while HA processes       |
+| Added   | Green checkmark confirmation                |
+| Tasks   | Dark list; the selected task is highlighted |
 
 ## Controls
 
@@ -32,7 +33,7 @@ Inspired by the [RePebble Index 01](https://repebble.com/index) — capture flee
 | DOWN   | —               | Navigate down           |
 | BACK   | Exit app        | Return to record screen |
 
-On the touchscreen (Settings → Display → Touch must be on):
+On the touchscreen of the Time 2 and Round 2 (Settings → Display → Touch must be on):
 
 | Gesture     | Idle Screen           | Task Screen                        |
 | ----------- | --------------------- | ---------------------------------- |
@@ -103,7 +104,7 @@ The phone-side JavaScript has unit tests that stub the Pebble runtime and Home A
 node --test
 ```
 
-`test/emulator.sh` installs the app on the emery emulator and drives it through every state: dictation (with `pebble transcribe` standing in for the microphone), the task list, completing a task, the confirmation screen, and error recovery. It checks the app's log output for each transition and fails if the app leaks memory on exit.
+`test/emulator.sh` installs the app on an emulator for each platform it targets and drives it through every state: dictation (with `pebble transcribe` standing in for the microphone), the task list, completing a task, the confirmation screen, and error recovery. It checks the app's log output for each transition and fails if the app leaks memory on exit. Pass platform names to test only those, for example `test/emulator.sh gabbro`.
 
 ```bash
 test/emulator.sh
