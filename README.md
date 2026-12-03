@@ -54,6 +54,15 @@ The first touch must follow a button press or a wrist wake, as elsewhere on the 
 
 Dictation runs on the phone, so the watch must be connected to it for SELECT to work.
 
+### Permissions
+
+The app uses manifest version 2, so `package.json` declares what its JavaScript may do in `usesPermissions`:
+
+- `LocalNetwork`: reaches a Home Assistant on your network, such as `http://192.168.1.100:8123`.
+- `Internet`: reaches a Home Assistant on a public host, such as a Nabu Casa URL.
+
+Both are declared because the address is entered in settings and is not known at build time. Without them the phone refuses every request and the watch shows "Timeout". Dictation does not need `WatchMicrophone`; that permission is only for apps that record audio themselves with the Microphone API.
+
 ## Home Assistant Setup
 
 You need a todo list entity in HA. If you don't have one, add a local todo list:

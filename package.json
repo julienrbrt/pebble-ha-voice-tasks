@@ -1,7 +1,7 @@
 {
   "name": "ha-voice-tasks",
   "author": "julienrbrt",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "keywords": [
     "pebble-app"
   ],
@@ -22,6 +22,10 @@
     },
     "capabilities": [
       "configurable"
+    ],
+    "usesPermissions": [
+      "LocalNetwork",
+      "Internet"
     ],
     "messageKeys": [
       "VOICE_TEXT",
