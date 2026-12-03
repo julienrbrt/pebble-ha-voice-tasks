@@ -206,7 +206,10 @@ check("shows tasks", r"IDLE -> SHOWING_TASKS")
 check("count and total are right", r"Got 3 of 12 tasks")
 
 print("== 6. DOWN moves the cursor, SELECT completes by uid")
+logs.clear()
 button("down")
+# A task too long for its row starts scrolling into view.
+check("long task scrolls", r"Marquee \d+ px")
 button("select")
 check("completes second task", r"Completing task 1")
 check("waits for the refresh", r"SHOWING_TASKS -> LOADING_TASKS")

@@ -16,13 +16,13 @@ Inspired by the [RePebble Index 01](https://repebble.com/index) — capture flee
 
 ## Screens
 
-| Screen  | Description                                 |
-| ------- | ------------------------------------------- |
-| Setup   | Shows on first launch until configured      |
-| Record  | Red dot + SELECT (or tap) to dictate        |
-| Sending | Animated indicator while HA processes       |
-| Added   | Green checkmark confirmation                |
-| Tasks   | Dark list; the selected task is highlighted |
+| Screen  | Description                                                                                     |
+| ------- | ----------------------------------------------------------------------------------------------- |
+| Setup   | Shows on first launch until configured                                                          |
+| Record  | Red dot + SELECT (or tap) to dictate                                                            |
+| Sending | Animated indicator while HA processes                                                           |
+| Added   | Green checkmark confirmation                                                                    |
+| Tasks   | Dark list; the selected task is highlighted and scrolls into view if it is too long for its row |
 
 ## Controls
 
@@ -41,6 +41,8 @@ On the touchscreen of the Time 2 and Round 2 (Settings → Display → Touch mus
 | Swipe       | Open tasks (swipe up) | Move through the list              |
 | Drag        |                       | Scroll by rows                     |
 | Swipe right | Exit app              | Return to record screen            |
+
+A selected task that is too long for its row scrolls sideways so all of it can be read.
 
 The first touch must follow a button press or a wrist wake, as elsewhere on the watch.
 

@@ -12,6 +12,14 @@
 #define CONFIRM_DISPLAY_MS 2000
 #define PERSIST_KEY_CONFIGURED 1
 
+// A selected task too long for its row scrolls into view: it waits, then
+// moves left at a steady pace until the end shows, waits, and repeats. The
+// position comes from the clock, not from counting timer ticks, so the speed
+// is the same however fast or slowly the watch redraws.
+#define MARQUEE_FRAME_MS 40
+#define MARQUEE_PAUSE_MS 1500
+#define MARQUEE_SPEED_PX_PER_S 25
+
 typedef enum {
   STATE_UNCONFIGURED,
   STATE_IDLE,
@@ -53,9 +61,15 @@ static int s_selected_task = 0;
 static int s_scroll_offset = 0;
 static AppTimer *s_confirm_timer;
 static bool s_touch_enabled;
+static AppTimer *s_marquee_timer;
+static int s_marquee_overflow;
+static int64_t s_marquee_start_ms;
+static Layer *s_marquee_layer;
 
 static void refresh_display(void);
 static void confirm_timer_callback(void *data);
+static void marquee_stop(void);
+static void marquee_restart(void);
 
 static void confirm_timer_cancel(void) {
   if (s_confirm_timer) {
@@ -75,6 +89,11 @@ static void set_state(AppState new_state) {
 #endif
   if (new_state == STATE_SENT_OK) {
     s_confirm_timer = app_timer_register(CONFIRM_DISPLAY_MS, confirm_timer_callback, NULL);
+  } else if (new_state == STATE_SHOWING_TASKS) {
+    marquee_restart();
+  } else {
+    marquee_stop();
+    if (s_marquee_layer) layer_set_hidden(s_marquee_layer, true);
   }
   refresh_display();
 }
@@ -285,6 +304,106 @@ static int circle_inset(GRect bounds, int y0, int y1) {
 #endif
 }
 
+// Keeps the selected task on screen.
+static void ensure_selection_visible(void) {
+  if (s_selected_task >= s_task_count) s_selected_task = s_task_count - 1;
+  if (s_selected_task < 0) s_selected_task = 0;
+  if (s_selected_task < s_scroll_offset) {
+    s_scroll_offset = s_selected_task;
+  } else if (s_selected_task >= s_scroll_offset + TASK_VISIBLE_ROWS) {
+    s_scroll_offset = s_selected_task - TASK_VISIBLE_ROWS + 1;
+  }
+  if (s_scroll_offset < 0) s_scroll_offset = 0;
+}
+
+static GFont task_font(void) {
+  return fonts_get_system_font(FONT_KEY_GOTHIC_24);
+}
+
+// Where the selected row sits and how wide its text box is.
+static void selected_row_layout(GRect bounds, GRect *pill, GRect *text) {
+  int row = s_selected_task - s_scroll_offset;
+  int y = TASK_LIST_TOP + row * TASK_ROW_H;
+  int h = TASK_ROW_H - 4;
+  int inset = circle_inset(bounds, y, y + h) + 4;
+  *pill = GRect(inset, y, bounds.size.w - 2 * inset, h);
+  *text = GRect(inset + 12, y + 8, bounds.size.w - 2 * inset - 24, 28);
+}
+
+static int64_t now_ms(void) {
+  time_t s;
+  uint16_t ms = time_ms(&s, NULL);
+  return (int64_t)s * 1000 + ms;
+}
+
+// Pixels the text is shifted left right now: hold at the start, scroll, hold
+// at the end, then wrap around to the start.
+static int marquee_offset(void) {
+  int scroll_ms = s_marquee_overflow * 1000 / MARQUEE_SPEED_PX_PER_S;
+  int cycle_ms = MARQUEE_PAUSE_MS + scroll_ms + MARQUEE_PAUSE_MS;
+  int64_t t = (now_ms() - s_marquee_start_ms) % cycle_ms;
+  if (t < MARQUEE_PAUSE_MS) return 0;
+  if (t > MARQUEE_PAUSE_MS + scroll_ms) return s_marquee_overflow;
+  return (t - MARQUEE_PAUSE_MS) * MARQUEE_SPEED_PX_PER_S / 1000;
+}
+
+// Paces the redraws while the text is moving.
+static void marquee_frame_callback(void *data) {
+  s_marquee_timer = NULL;
+  if (s_state != STATE_SHOWING_TASKS || s_marquee_overflow <= 0) return;
+  // Only the scrolling row is redrawn, not the whole screen: that keeps the
+  // frame rate up on the watch, where re-rendering every row would not fit
+  // in a 40 ms frame.
+  layer_mark_dirty(s_marquee_layer);
+  s_marquee_timer = app_timer_register(MARQUEE_FRAME_MS, marquee_frame_callback, NULL);
+}
+
+static void marquee_stop(void) {
+  if (s_marquee_timer) {
+    app_timer_cancel(s_marquee_timer);
+    s_marquee_timer = NULL;
+  }
+}
+
+// The selected task's text, in a layer sized to its row's text area. The
+// layer clips the drawing to that area, so the text can be shifted without
+// spilling over the pill's padding or the background.
+static void marquee_layer_update_proc(Layer *layer, GContext *ctx) {
+  GRect bounds = layer_get_bounds(layer);
+  graphics_context_set_fill_color(ctx, GColorPictonBlue);
+  graphics_fill_rect(ctx, bounds, 0, GCornerNone);
+  graphics_context_set_text_color(ctx, GColorBlack);
+  GRect text = GRect(-marquee_offset(), 0, bounds.size.w + s_marquee_overflow, bounds.size.h);
+  graphics_draw_text(ctx, s_tasks[s_selected_task], task_font(),
+                     text, GTextOverflowModeTrailingEllipsis,
+                     GTextAlignmentLeft, NULL);
+}
+
+// Call whenever the selection or the list changes: measures the selected
+// task against its row and starts scrolling only if it does not fit.
+static void marquee_restart(void) {
+  marquee_stop();
+  s_marquee_overflow = 0;
+  if (s_state != STATE_SHOWING_TASKS || !s_canvas_layer || !s_marquee_layer) return;
+  ensure_selection_visible();
+
+  GRect pill, text;
+  selected_row_layout(layer_get_bounds(s_canvas_layer), &pill, &text);
+  layer_set_frame(s_marquee_layer, text);
+  layer_set_hidden(s_marquee_layer, false);
+
+  GSize size = graphics_text_layout_get_content_size(
+      s_tasks[s_selected_task], task_font(), GRect(0, 0, 2000, 28),
+      GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft);
+  s_marquee_overflow = size.w - text.size.w;
+  if (s_marquee_overflow > 0) {
+    APP_LOG(APP_LOG_LEVEL_INFO, "Marquee %d px", s_marquee_overflow);
+    s_marquee_start_ms = now_ms();
+    s_marquee_timer = app_timer_register(MARQUEE_FRAME_MS, marquee_frame_callback, NULL);
+  }
+  refresh_display();
+}
+
 static void draw_setup_screen(GContext *ctx, GRect bounds) {
   graphics_context_set_fill_color(ctx, GColorPictonBlue);
   graphics_fill_rect(ctx, bounds, 0, GCornerNone);
@@ -488,15 +607,7 @@ static void draw_tasks_screen(GContext *ctx, GRect bounds) {
     return;
   }
 
-  if (s_selected_task >= s_task_count) s_selected_task = s_task_count - 1;
-  if (s_selected_task < 0) s_selected_task = 0;
-
-  if (s_selected_task < s_scroll_offset) {
-    s_scroll_offset = s_selected_task;
-  } else if (s_selected_task >= s_scroll_offset + TASK_VISIBLE_ROWS) {
-    s_scroll_offset = s_selected_task - TASK_VISIBLE_ROWS + 1;
-  }
-  if (s_scroll_offset < 0) s_scroll_offset = 0;
+  ensure_selection_visible();
 
   int list_top = TASK_LIST_TOP;
 
@@ -509,17 +620,19 @@ static void draw_tasks_screen(GContext *ctx, GRect bounds) {
     // On a round display each row is narrowed to where the circle is wide
     // enough for it, so text at the top and bottom rows is never clipped.
     int inset = circle_inset(bounds, y, y + h) + 4;
+    int width = bounds.size.w - 2 * inset;
 
     bool selected = (i == s_selected_task);
     if (selected) {
       graphics_context_set_fill_color(ctx, GColorPictonBlue);
-      graphics_fill_rect(ctx, GRect(inset, y, bounds.size.w - 2 * inset, h), 8, GCornersAll);
+      graphics_fill_rect(ctx, GRect(inset, y, width, h), 6, GCornersAll);
+      // The text of the selected row is drawn by s_marquee_layer on top.
+      continue;
     }
 
-    GRect text = GRect(inset + 12, y + 10, bounds.size.w - 2 * inset - 24, 28);
-    graphics_context_set_text_color(ctx, selected ? GColorBlack : GColorWhite);
-    graphics_draw_text(ctx, s_tasks[i],
-                       fonts_get_system_font(FONT_KEY_GOTHIC_24),
+    GRect text = GRect(inset + 12, y + 8, width - 24, 28);
+    graphics_context_set_text_color(ctx, GColorWhite);
+    graphics_draw_text(ctx, s_tasks[i], task_font(),
                        text, GTextOverflowModeTrailingEllipsis,
                        GTextAlignmentLeft, NULL);
   }
@@ -624,7 +737,7 @@ static void up_click_handler(ClickRecognizerRef recognizer, void *context) {
   if (s_state == STATE_SHOWING_TASKS) {
     s_selected_task--;
     if (s_selected_task < 0) s_selected_task = s_task_count - 1;
-    refresh_display();
+    marquee_restart();
     return;
   }
   request_tasks();
@@ -634,7 +747,7 @@ static void down_click_handler(ClickRecognizerRef recognizer, void *context) {
   if (s_state == STATE_SHOWING_TASKS) {
     s_selected_task++;
     if (s_selected_task >= s_task_count) s_selected_task = 0;
-    refresh_display();
+    marquee_restart();
     return;
   }
 }
@@ -698,7 +811,7 @@ static void pan_handler(const Recognizer *recognizer, RecognizerEvent event) {
       if (selection >= s_task_count) selection = s_task_count - 1;
       if (selection != s_selected_task) {
         s_selected_task = selection;
-        refresh_display();
+        marquee_restart();
       }
       break;
     }
@@ -725,6 +838,12 @@ static void main_window_load(Window *window) {
   s_canvas_layer = layer_create(bounds);
   layer_set_update_proc(s_canvas_layer, canvas_update_proc);
   layer_add_child(window_layer, s_canvas_layer);
+
+  s_marquee_layer = layer_create(GRectZero);
+  layer_set_clips(s_marquee_layer, true);
+  layer_set_update_proc(s_marquee_layer, marquee_layer_update_proc);
+  layer_set_hidden(s_marquee_layer, true);
+  layer_add_child(s_canvas_layer, s_marquee_layer);
 
 #if defined(PBL_TOUCH)
   // These only see touches while the system bridge is off, which set_state()
@@ -762,6 +881,14 @@ static void main_window_unload(Window *window) {
   s_pan_recognizer = NULL;
   s_swipe_recognizer = NULL;
 #endif
+  // Destroying a layer does not free its children on this firmware (the
+  // exit heap report showed the marquee layer left behind), so destroy it
+  // explicitly first.
+  if (s_marquee_layer) {
+    layer_remove_from_parent(s_marquee_layer);
+    layer_destroy(s_marquee_layer);
+    s_marquee_layer = NULL;
+  }
   layer_destroy(s_canvas_layer);
   s_canvas_layer = NULL;
 }
@@ -816,6 +943,7 @@ static void init(void) {
 }
 
 static void deinit(void) {
+  marquee_stop();
   confirm_timer_cancel();
   dictation_session_destroy(s_dictation_session);
   window_destroy(s_main_window);
