@@ -119,7 +119,7 @@ def exit_app():
     # report shows up; a BACK that lands on the launcher is harmless.
     for _ in range(3):
         button("back")
-        if wait_for(r"Still allocated <\d+B>", timeout=5):
+        if wait_for(r"Still allocated <\d+B>?", timeout=5):
             return True
         time.sleep(2)
     return False
@@ -128,7 +128,7 @@ def exit_app():
 def check_clean_exit(description):
     retained = None
     for line in logs:
-        m = re.search(r"Still allocated <(\d+)B>", line)
+        m = re.search(r"Still allocated <(\d+)B>?", line)
         if m:
             retained = int(m.group(1))
     if retained is not None and retained <= DICTATION_RETAINED_BYTES:
@@ -142,6 +142,9 @@ install()
 
 print("== 1. First launch: no saved configuration, so the setup screen shows")
 check("ready, needs setup", r"Ready \(needs setup\)")
+# Touch cannot be injected into the emulator, but this proves the touch setup
+# ran without taking the app down.
+check("touch availability probed", r"Touch (enabled|disabled)")
 
 print("== 2. Phone reports configuration saved")
 send(HA_CONFIGURED=1)

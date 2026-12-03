@@ -8,6 +8,7 @@
 #define MAX_VOICE_LEN 256
 #define TASK_ROW_H 44
 #define TASK_VISIBLE_ROWS 4
+#define TASK_LIST_TOP 34
 #define CONFIRM_DISPLAY_MS 2000
 #define PERSIST_KEY_CONFIGURED 1
 
@@ -51,6 +52,7 @@ static char s_error_msg[64];
 static int s_selected_task = 0;
 static int s_scroll_offset = 0;
 static AppTimer *s_confirm_timer;
+static bool s_touch_enabled;
 
 static void refresh_display(void);
 static void confirm_timer_callback(void *data);
@@ -66,6 +68,11 @@ static void set_state(AppState new_state) {
   if (new_state != STATE_SENT_OK) confirm_timer_cancel();
   APP_LOG(APP_LOG_LEVEL_INFO, "%s -> %s", state_name(s_state), state_name(new_state));
   s_state = new_state;
+#if defined(PBL_TOUCH)
+  // Only the task list handles touches itself; elsewhere the system bridge
+  // turns them into button presses (and provides the back-swipe).
+  window_set_touch_bridge_disabled(s_main_window, new_state == STATE_SHOWING_TASKS);
+#endif
   if (new_state == STATE_SENT_OK) {
     s_confirm_timer = app_timer_register(CONFIRM_DISPLAY_MS, confirm_timer_callback, NULL);
   }
@@ -318,7 +325,7 @@ static void draw_idle_screen(GContext *ctx, GRect bounds) {
   graphics_fill_circle(ctx, GPoint(cx, cy - 28), 22);
 
   GRect label = GRect(0, cy + 14, bounds.size.w, 30);
-  graphics_draw_text(ctx, "SELECT to record",
+  graphics_draw_text(ctx, s_touch_enabled ? "Tap to record" : "SELECT to record",
                      fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD),
                      label, GTextOverflowModeWordWrap,
                      GTextAlignmentCenter, NULL);
@@ -443,7 +450,7 @@ static void draw_tasks_screen(GContext *ctx, GRect bounds) {
   }
   if (s_scroll_offset < 0) s_scroll_offset = 0;
 
-  int list_top = 34;
+  int list_top = TASK_LIST_TOP;
   int list_h = bounds.size.h - list_top;
 
   for (int row = 0; row < TASK_VISIBLE_ROWS; row++) {
@@ -600,6 +607,66 @@ static void click_config_provider(void *context) {
 }
 
 // ---------------------------------------------------------------------------
+// Touch
+// ---------------------------------------------------------------------------
+// The system touch bridge turns taps and swipes into the button presses above
+// on every screen. On the task list the app takes the touches itself, so a
+// tap completes the row under the finger and a drag scrolls by rows.
+
+static int s_pan_start_selection;
+static Recognizer *s_tap_recognizer;
+static Recognizer *s_pan_recognizer;
+static Recognizer *s_swipe_recognizer;
+
+static int task_row_at(int y) {
+  int row = (y - TASK_LIST_TOP) / TASK_ROW_H;
+  if (y < TASK_LIST_TOP || row >= TASK_VISIBLE_ROWS) return -1;
+  int index = s_scroll_offset + row;
+  return index < s_task_count ? index : -1;
+}
+
+static void tap_handler(const Recognizer *recognizer, RecognizerEvent event) {
+  if (event != RecognizerEvent_Completed || s_state != STATE_SHOWING_TASKS) return;
+  GPoint p = tap_recognizer_get_tap_point(recognizer);
+  int index = task_row_at(p.y);
+  APP_LOG(APP_LOG_LEVEL_INFO, "Tap %d,%d -> task %d", p.x, p.y, index);
+  if (index < 0) return;
+  s_selected_task = index;
+  complete_selected_task();
+}
+
+static void pan_handler(const Recognizer *recognizer, RecognizerEvent event) {
+  if (s_state != STATE_SHOWING_TASKS) return;
+  switch (event) {
+    case RecognizerEvent_Started:
+      s_pan_start_selection = s_selected_task;
+      break;
+    case RecognizerEvent_Updated: {
+      // Dragging up (negative y) moves the selection down the list, one row per
+      // TASK_ROW_H of movement, so the finger tracks the rows.
+      int rows = -pan_recognizer_get_delta_since_start(recognizer).y / TASK_ROW_H;
+      int selection = s_pan_start_selection + rows;
+      if (selection < 0) selection = 0;
+      if (selection >= s_task_count) selection = s_task_count - 1;
+      if (selection != s_selected_task) {
+        s_selected_task = selection;
+        refresh_display();
+      }
+      break;
+    }
+    default:
+      break;
+  }
+}
+
+static void swipe_handler(const Recognizer *recognizer, RecognizerEvent event) {
+  if (event != RecognizerEvent_Completed || s_state != STATE_SHOWING_TASKS) return;
+  SwipeDirection direction = swipe_recognizer_get_direction(recognizer);
+  APP_LOG(APP_LOG_LEVEL_INFO, "Swipe %d", (int)direction);
+  if (direction & SwipeDirection_Right) set_state(STATE_IDLE);
+}
+
+// ---------------------------------------------------------------------------
 // Window lifecycle
 // ---------------------------------------------------------------------------
 
@@ -610,9 +677,43 @@ static void main_window_load(Window *window) {
   s_canvas_layer = layer_create(bounds);
   layer_set_update_proc(s_canvas_layer, canvas_update_proc);
   layer_add_child(window_layer, s_canvas_layer);
+
+#if defined(PBL_TOUCH)
+  // These only see touches while the system bridge is off, which set_state()
+  // does on the task list. main_window_unload frees them.
+  s_tap_recognizer = tap_recognizer_create(tap_handler, NULL);
+  s_pan_recognizer = pan_recognizer_create(pan_handler, NULL, PanAxis_Vertical);
+  s_swipe_recognizer = swipe_recognizer_create(swipe_handler, NULL, SwipeDirection_Right);
+  // A quick flick is a swipe, not a tap: wait for the swipe to give up.
+  recognizer_set_fail_after(s_tap_recognizer, s_swipe_recognizer);
+  window_attach_recognizer(window, s_tap_recognizer);
+  window_attach_recognizer(window, s_pan_recognizer);
+  window_attach_recognizer(window, s_swipe_recognizer);
+#endif
+}
+
+static void main_window_appear(Window *window) {
+  // False on watches without a touchscreen and when the user turned touch off
+  // in Settings > Display, so the hints must not promise it.
+  s_touch_enabled = touch_service_is_enabled();
+  APP_LOG(APP_LOG_LEVEL_INFO, "Touch %s", s_touch_enabled ? "enabled" : "disabled");
+  refresh_display();
 }
 
 static void main_window_unload(Window *window) {
+#if defined(PBL_TOUCH)
+  // Detaching hands ownership back so recognizer_destroy frees them. Leaving
+  // it to the window left all three on the heap at exit.
+  Recognizer *recognizers[] = {s_tap_recognizer, s_pan_recognizer, s_swipe_recognizer};
+  for (unsigned i = 0; i < ARRAY_LENGTH(recognizers); i++) {
+    if (!recognizers[i]) continue;
+    window_detach_recognizer(window, recognizers[i]);
+    recognizer_destroy(recognizers[i]);
+  }
+  s_tap_recognizer = NULL;
+  s_pan_recognizer = NULL;
+  s_swipe_recognizer = NULL;
+#endif
   layer_destroy(s_canvas_layer);
   s_canvas_layer = NULL;
 }
@@ -633,9 +734,16 @@ static void init(void) {
   window_set_background_color(s_main_window, GColorPictonBlue);
   window_set_window_handlers(s_main_window, (WindowHandlers) {
     .load = main_window_load,
+    .appear = main_window_appear,
     .unload = main_window_unload
   });
   window_set_click_config_provider(s_main_window, click_config_provider);
+#if defined(PBL_TOUCH)
+  // Let the system turn taps and swipes into the button presses the handlers
+  // above already implement, and provide its back-swipe. Apps are opted out
+  // of this by default.
+  app_touch_navigation_enable(true);
+#endif
   init_task_keys();
   // Skip the setup screen if the phone has already configured the app.
   if (persist_exists(PERSIST_KEY_CONFIGURED) &&

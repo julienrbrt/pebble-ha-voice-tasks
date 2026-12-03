@@ -11,16 +11,37 @@ Inspired by the [RePebble Index 01](https://repebble.com/index) — capture flee
 - **Complete tasks** — press SELECT on a task to mark it done
 - **Multiple todo lists** — pick any HA todo entity in settings (shopping, work, personal, etc.)
 - **Colorful UI** — blue idle screen, orange sending, green confirmation, red errors
+- **Touchscreen** — on the Pebble Time 2, tap, swipe and drag as well as press buttons
 
 ## Screens
 
 | Screen  | Description                            |
 | ------- | -------------------------------------- |
 | Setup   | Shows on first launch until configured |
-| Record  | Red dot + SELECT to dictate            |
+| Record  | Red dot + SELECT (or tap) to dictate   |
 | Sending | Animated indicator while HA processes  |
 | Added   | Green checkmark confirmation           |
 | Tasks   | Scrollable list with selection cursor  |
+
+## Controls
+
+| Button | Idle Screen     | Task Screen             |
+| ------ | --------------- | ----------------------- |
+| SELECT | Start dictation | Complete selected task  |
+| UP     | —               | Navigate up             |
+| DOWN   | —               | Navigate down           |
+| BACK   | Exit app        | Return to record screen |
+
+On the touchscreen (Settings → Display → Touch must be on):
+
+| Gesture     | Idle Screen           | Task Screen                        |
+| ----------- | --------------------- | ---------------------------------- |
+| Tap         | Start dictation       | Complete the task under the finger |
+| Swipe       | Open tasks (swipe up) | Move through the list              |
+| Drag        |                       | Scroll by rows                     |
+| Swipe right | Exit app              | Return to record screen            |
+
+The first touch must follow a button press or a wrist wake, as elsewhere on the watch.
 
 ## Setup
 
@@ -53,15 +74,6 @@ Then restart HA. The entity will be `todo.personal_tasks`.
 3. Scroll to **Long-Lived Access Tokens**
 4. Click **Create Token**, name it "Pebble"
 5. Copy the full token string
-
-## Controls
-
-| Button | Idle Screen     | Task Screen             |
-| ------ | --------------- | ----------------------- |
-| SELECT | Start dictation | Complete selected task  |
-| UP     | —               | Navigate up             |
-| DOWN   | —               | Navigate down           |
-| BACK   | Exit app        | Return to record screen |
 
 ## Build
 
